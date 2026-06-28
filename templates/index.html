@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bone Fracture Detection — AI Radiograph Analysis</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            ink: '#0A0E16',
+            panel: '#121826',
+            panelborder: '#1F2A3D',
+            mist: '#8DA0BC',
+            paper: '#E7EEF7',
+            cyan: { DEFAULT: '#4FD8FF', soft: '#BFEFFF' },
+            coral: { DEFAULT: '#FF6B4A', soft: '#FFB199' },
+          },
+          fontFamily: {
+            display: ['"Space Grotesk"', 'sans-serif'],
+            body: ['Inter', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace'],
+          },
+        }
+      }
+    }
+  </script>
+
+  <style>
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+      }
+    }
+
+    body { background-color: #0A0E16; }
+
+    /* faint grid texture, like graph paper under a light box */
+    .grid-texture {
+      background-image:
+        linear-gradient(rgba(79, 216, 255, 0.05) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(79, 216, 255, 0.05) 1px, transparent 1px);
+      background-size: 28px 28px;
+    }
+
+    /* the light box panel itself */
+    .lightbox {
+      position: relative;
+      background:
+        radial-gradient(120% 100% at 50% 0%, rgba(79,216,255,0.10) 0%, rgba(79,216,255,0.02) 45%, transparent 70%),
+        #0D1422;
+      border: 1px solid #1F2A3D;
+    }
+    .lightbox.is-active {
+      border-color: rgba(79, 216, 255, 0.45);
+      box-shadow: 0 0 0 1px rgba(79,216,255,0.15), 0 0 60px rgba(79,216,255,0.12);
+    }
+
+    /* corner clip marks, like a film holder */
+    .clip { position: absolute; width: 18px; height: 18px; border-color: #3A4B66; pointer-events: none; }
+    .clip-tl { top: 10px; left: 10px; border-top: 2px solid; border-left: 2px solid; }
+    .clip-tr { top: 10px; right: 10px; border-top: 2px solid; border-right: 2px solid; }
+    .clip-bl { bottom: 10px; left: 10px; border-bottom: 2px solid; border-left: 2px solid; }
+    .clip-br { bottom: 10px; right: 10px; border-bottom: 2px solid; border-right: 2px solid; }
+
+    /* scanning sweep animation while the model is analyzing */
+    @keyframes sweep {
+      0%   { transform: translateY(-10%); opacity: 0; }
+      10%  { opacity: 1; }
+      90%  { opacity: 1; }
+      100% { transform: translateY(110%); opacity: 0; }
+    }
+    .scan-line {
+      position: absolute;
+      left: 0; right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, #4FD8FF 20%, #BFEFFF 50%, #4FD8FF 80%, transparent);
+      box-shadow: 0 0 12px 2px rgba(79,216,255,0.6);
+      animation: sweep 1.8s ease-in-out infinite;
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(79,216,255,0.55); }
+      50%      { box-shadow: 0 0 0 5px rgba(79,216,255,0); }
+    }
+    .status-dot { animation: pulse-dot 2s ease-in-out infinite; }
+
+    .detection-row { border-bottom: 1px solid #1B2333; }
+    .detection-row:last-child { border-bottom: none; }
+
+    ::selection { background: rgba(79,216,255,0.3); }
+
+    .focus-ring:focus-visible {
+      outline: 2px solid #4FD8FF;
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body class="bg-ink text-paper font-body antialiased min-h-screen grid-texture">
+  <div class="max-w-6xl mx-auto px-5 sm:px-8 py-10 sm:py-14">
+
+    <!-- Header -->
+    <header class="flex items-start sm:items-center justify-between flex-col sm:flex-row gap-4 mb-10 sm:mb-14">
+      <div>
+        <p class="font-mono text-xs tracking-[0.25em] text-cyan uppercase mb-2">AI Radiograph Analysis</p>
+        <h1 class="font-display text-3xl sm:text-4xl font-bold text-paper tracking-tight">Bone Fracture Detection</h1>
+      </div>
+      <div class="flex items-center gap-2 bg-panel border border-panelborder rounded-full px-4 py-2">
+        <span class="w-2 h-2 rounded-full bg-cyan status-dot"></span>
+        <span class="font-mono text-xs text-mist">Model Online</span>
+      </div>
+    </header>
+
+    <!-- Main grid -->
+    <main class="grid grid-cols-1 lg:grid-cols-[1.6fr_1fr] gap-6">
+
+      <!-- Light box -->
+      <section>
+        <div id="lightbox" class="lightbox rounded-2xl overflow-hidden min-h-[420px] sm:min-h-[520px] flex items-center justify-center p-1 transition-all duration-300">
+          <div class="clip clip-tl"></div>
+          <div class="clip clip-tr"></div>
+          <div class="clip clip-bl"></div>
+          <div class="clip clip-br"></div>
+
+          <!-- Empty / dropzone state -->
+          <div id="dropzone" tabindex="0" role="button" aria-label="Upload an X-ray image"
+               class="focus-ring w-full h-full min-h-[420px] sm:min-h-[520px] flex flex-col items-center justify-center text-center cursor-pointer px-6 rounded-2xl border-2 border-dashed border-panelborder hover:border-cyan/40 transition-colors duration-200">
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-10 h-10 text-mist mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 7.5 12 3m0 0L7.5 7.5M12 3v13.5" />
+            </svg>
+            <p class="font-display text-lg text-paper mb-1">Drop an X-ray here</p>
+            <p class="text-sm text-mist mb-5">or click to browse — PNG, JPG, JPEG, BMP, WEBP · up to 16MB</p>
+            <span class="font-mono text-xs text-cyan border border-cyan/30 rounded-full px-4 py-2 hover:bg-cyan/10 transition-colors">Select Image</span>
+            <input id="fileInput" type="file" accept=".png,.jpg,.jpeg,.bmp,.webp" class="hidden" />
+          </div>
+
+          <!-- Preview / result state (hidden until a file is chosen) -->
+          <div id="imageStage" class="hidden relative w-full h-full min-h-[420px] sm:min-h-[520px]">
+            <img id="stageImage" src="" alt="X-ray preview" class="w-full h-full object-contain rounded-2xl" />
+            <div id="scanOverlay" class="hidden absolute inset-0 overflow-hidden rounded-2xl bg-ink/40">
+              <div class="scan-line"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- caption / file meta -->
+        <div class="flex items-center justify-between mt-3 px-1 font-mono text-xs text-mist min-h-[18px]">
+          <span id="fileMeta"></span>
+          <span id="stageLabel" class="uppercase tracking-wider"></span>
+        </div>
+      </section>
+
+      <!-- Side panel -->
+      <aside class="flex flex-col gap-5">
+
+        <!-- Step 1: controls -->
+        <div class="bg-panel border border-panelborder rounded-2xl p-5">
+          <p class="font-mono text-xs tracking-[0.2em] text-mist uppercase mb-3">Step 01 · Analyze</p>
+          <button id="analyzeBtn" disabled
+            class="focus-ring w-full font-display font-semibold text-ink bg-cyan rounded-xl py-3 transition-all duration-200 disabled:bg-panelborder disabled:text-mist disabled:cursor-not-allowed enabled:hover:brightness-110 enabled:active:scale-[0.99] flex items-center justify-center gap-2">
+            <svg id="btnSpinner" class="hidden animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+            </svg>
+            <span id="btnLabel">Run Detection</span>
+          </button>
+          <button id="resetBtn" class="hidden focus-ring w-full font-mono text-xs text-mist border border-panelborder rounded-xl py-2.5 mt-2 hover:text-paper hover:border-mist/50 transition-colors">
+            Upload a different image
+          </button>
+          <p id="errorBanner" class="hidden mt-3 text-xs text-coral bg-coral/10 border border-coral/30 rounded-lg px-3 py-2"></p>
+        </div>
+
+        <!-- Step 2: detections -->
+        <div class="bg-panel border border-panelborder rounded-2xl p-5 flex-1">
+          <div class="flex items-center justify-between mb-3">
+            <p class="font-mono text-xs tracking-[0.2em] text-mist uppercase">Findings</p>
+            <span id="detectionCount" class="font-mono text-xs text-coral">—</span>
+          </div>
+
+          <div id="detectionsEmpty" class="text-sm text-mist py-6 text-center">
+            Run detection to see findings here.
+          </div>
+
+          <ul id="detectionsList" class="hidden text-sm"></ul>
+        </div>
+
+        <!-- disclaimer -->
+        <p class="font-mono text-[11px] leading-relaxed text-mist/70 px-1">
+          Research &amp; educational use only. Not a certified diagnostic device — always confirm findings with a qualified radiologist.
+        </p>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('fileInput');
+    const lightbox = document.getElementById('lightbox');
+    const imageStage = document.getElementById('imageStage');
+    const stageImage = document.getElementById('stageImage');
+    const scanOverlay = document.getElementById('scanOverlay');
+    const fileMeta = document.getElementById('fileMeta');
+    const stageLabel = document.getElementById('stageLabel');
+
+    const analyzeBtn = document.getElementById('analyzeBtn');
+    const btnSpinner = document.getElementById('btnSpinner');
+    const btnLabel = document.getElementById('btnLabel');
+    const resetBtn = document.getElementById('resetBtn');
+    const errorBanner = document.getElementById('errorBanner');
+
+    const detectionCount = document.getElementById('detectionCount');
+    const detectionsEmpty = document.getElementById('detectionsEmpty');
+    const detectionsList = document.getElementById('detectionsList');
+
+    let selectedFile = null;
+
+    function bytesToReadable(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function showError(message) {
+      errorBanner.textContent = message;
+      errorBanner.classList.remove('hidden');
+    }
+
+    function clearError() {
+      errorBanner.textContent = '';
+      errorBanner.classList.add('hidden');
+    }
+
+    function resetDetections() {
+      detectionsList.innerHTML = '';
+      detectionsList.classList.add('hidden');
+      detectionsEmpty.textContent = 'Run detection to see findings here.';
+      detectionsEmpty.classList.remove('hidden');
+      detectionCount.textContent = '—';
+    }
+
+    function handleFile(file) {
+      if (!file) return;
+      const validTypes = ['image/png', 'image/jpeg', 'image/bmp', 'image/webp'];
+      if (!validTypes.includes(file.type)) {
+        showError('Unsupported file type. Please choose a PNG, JPG, JPEG, BMP, or WEBP image.');
+        return;
+      }
+      clearError();
+      selectedFile = file;
+
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        stageImage.src = e.target.result;
+        dropzone.classList.add('hidden');
+        imageStage.classList.remove('hidden');
+        lightbox.classList.add('is-active');
+        stageLabel.textContent = 'Original';
+      };
+      reader.readAsDataURL(file);
+
+      fileMeta.textContent = `${file.name} · ${bytesToReadable(file.size)}`;
+      analyzeBtn.disabled = false;
+      resetBtn.classList.remove('hidden');
+      resetDetections();
+    }
+
+    dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+    fileInput.addEventListener('change', (e) => handleFile(e.target.files[0]));
+
+    ['dragenter', 'dragover'].forEach(evt => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.add('border-cyan/60');
+      });
+    });
+    ['dragleave', 'drop'].forEach(evt => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('border-cyan/60');
+      });
+    });
+    dropzone.addEventListener('drop', (e) => {
+      const file = e.dataTransfer.files[0];
+      handleFile(file);
+    });
+
+    resetBtn.addEventListener('click', () => {
+      selectedFile = null;
+      fileInput.value = '';
+      stageImage.src = '';
+      imageStage.classList.add('hidden');
+      dropzone.classList.remove('hidden');
+      lightbox.classList.remove('is-active');
+      analyzeBtn.disabled = true;
+      resetBtn.classList.add('hidden');
+      fileMeta.textContent = '';
+      stageLabel.textContent = '';
+      clearError();
+      resetDetections();
+    });
+
+    function setLoading(isLoading) {
+      analyzeBtn.disabled = isLoading;
+      btnSpinner.classList.toggle('hidden', !isLoading);
+      btnLabel.textContent = isLoading ? 'Analyzing…' : 'Run Detection';
+      scanOverlay.classList.toggle('hidden', !isLoading);
+    }
+
+    function renderDetections(detections) {
+      detectionsList.innerHTML = '';
+
+      if (!detections || detections.length === 0) {
+        detectionCount.textContent = '0 found';
+        detectionsEmpty.textContent = 'No fractures detected in this image.';
+        detectionsEmpty.classList.remove('hidden');
+        detectionsList.classList.add('hidden');
+        return;
+      }
+
+      detectionCount.textContent = `${detections.length} found`;
+      detectionsEmpty.classList.add('hidden');
+      detectionsList.classList.remove('hidden');
+
+      detections.forEach((d) => {
+        const li = document.createElement('li');
+        li.className = 'detection-row flex items-center justify-between py-2.5';
+        const confidencePct = Math.round(d.confidence * 100);
+        li.innerHTML = `
+          <span class="flex items-center gap-2 text-paper">
+            <span class="w-1.5 h-1.5 rounded-full bg-coral"></span>
+            ${d.class}
+          </span>
+          <span class="font-mono text-coral">${confidencePct}%</span>
+        `;
+        detectionsList.appendChild(li);
+      });
+    }
+
+    analyzeBtn.addEventListener('click', async () => {
+      if (!selectedFile) return;
+      clearError();
+      setLoading(true);
+
+      const formData = new FormData();
+      formData.append('file', selectedFile);
+
+      try {
+        const response = await fetch('/predict', {
+          method: 'POST',
+          body: formData,
+        });
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+          throw new Error(data.error || 'Something went wrong while analyzing the image.');
+        }
+
+        stageImage.src = data.image_url;
+        stageLabel.textContent = 'Detected';
+        renderDetections(data.detections);
+      } catch (err) {
+        showError(err.message || 'Could not reach the server. Please try again.');
+      } finally {
+        setLoading(false);
+      }
+    });
+  </script>
+</body>
+</html>
