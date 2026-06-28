@@ -23,7 +23,7 @@ UPLOAD_FOLDER     = os.path.join(BASE_DIR, "static", "uploads")
 RESULTS_FOLDER    = os.path.join(BASE_DIR, "static", "results")
 MODEL_PATH        = os.path.join(BASE_DIR, "best.pt")
 ALLOWED_EXT       = {"png", "jpg", "jpeg", "bmp", "webp"}
-CONF_THRESHOLD    = 0.25   # غيّره حسب موديلك
+CONF_THRESHOLD    = 0.05   # lowered from 0.25 — model outputs low confidence scores
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(RESULTS_FOLDER, exist_ok=True)
@@ -48,6 +48,13 @@ if not os.path.exists(MODEL_PATH):
 model = YOLO(MODEL_PATH)
 print("[startup] ✅ الموديل اتحمل بنجاح")
 print(f"[startup] الكلاسات: {model.names}")
+
+# Fix class names — model has bad labels from training
+CLASS_MAP = {
+    "Bone fracture detection - v1 2023-03-05 5-51pm": "fracture",
+    "bone": "normal",
+}
+print(f"[startup] Fixed class names: {CLASS_MAP}")
 
 # ──────────────────────── Helper functions ───────────────────────
 def allowed(filename: str) -> bool:
@@ -142,13 +149,14 @@ def predict():
     # ── تشغيل الموديل ─────────────────────────────────────────
     t0 = time.perf_counter()
     try:
+        conf_param = request.args.get("conf", CONF_THRESHOLD, type=float)
         results = model.predict(
             source    = upload_path,
             save      = True,
             project   = RESULTS_FOLDER,
             name      = request_id,
             exist_ok  = True,
-            conf      = CONF_THRESHOLD,
+            conf      = conf_param,
         )
     except Exception as exc:
         return jsonify({"success": False,
@@ -175,9 +183,11 @@ def predict():
     if results:
         for box in (results[0].boxes or []):
             cls_id = int(box.cls[0])
+            raw_name = model.names.get(cls_id, str(cls_id))
+            label = CLASS_MAP.get(raw_name, raw_name)
             x1, y1, x2, y2 = [round(float(v)) for v in box.xyxy[0]]
             detections.append({
-                "label":      model.names.get(cls_id, str(cls_id)),
+                "label":      label,
                 "confidence": round(float(box.conf[0]), 4),
                 "box":        {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
             })
